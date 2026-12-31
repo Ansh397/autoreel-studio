@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from typing import Any, Sequence
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from core import (
     DEFAULT_BG_HEX,
@@ -53,24 +53,38 @@ def _find_font_file(candidates: Sequence[str], keywords: Sequence[str]) -> Path 
 
 def discover_fonts() -> dict[str, Path | None]:
     """Locate sans-serif regular, sans-serif bold, and italic serif TTF fonts in assets/fonts/."""
-    sans_regular = _find_font_file(
-        ["Inter-Regular.ttf", "Roboto-Regular.ttf", "segoeui.ttf", "arial.ttf"],
-        ["inter", "regular"],
-    ) or _find_font_file([], ["sans"]) or _find_font_file([], ["roboto"]) or _find_font_file([], ["arial"])
+    sans_regular = (
+        _find_font_file(
+            ["Inter-Regular.ttf", "Roboto-Regular.ttf", "segoeui.ttf", "arial.ttf"],
+            ["inter", "regular"],
+        )
+        or _find_font_file([], ["sans"])
+        or _find_font_file([], ["roboto"])
+        or _find_font_file([], ["arial"])
+    )
     if sans_regular is None and FONTS_DIR.exists():
-        non_italic = [p for p in sorted(FONTS_DIR.glob("*.ttf")) if "italic" not in p.name.lower() and "playfair" not in p.name.lower()]
+        non_italic = [
+            p for p in sorted(FONTS_DIR.glob("*.ttf"))
+            if "italic" not in p.name.lower() and "playfair" not in p.name.lower()
+        ]
         if non_italic:
             sans_regular = non_italic[0]
 
-    sans_bold = _find_font_file(
-        ["Inter-Bold.ttf", "Roboto-Bold.ttf", "segoeuib.ttf", "arialbd.ttf"],
-        ["bold"],
-    ) or sans_regular
+    sans_bold = (
+        _find_font_file(
+            ["Inter-Bold.ttf", "Roboto-Bold.ttf", "segoeuib.ttf", "arialbd.ttf"],
+            ["bold"],
+        )
+        or sans_regular
+    )
 
-    serif_italic = _find_font_file(
-        ["PlayfairDisplay-Italic.ttf", "PlayfairDisplay-SemiBoldItalic.ttf", "georgiai.ttf", "timesi.ttf"],
-        ["italic"],
-    ) or sans_regular
+    serif_italic = (
+        _find_font_file(
+            ["PlayfairDisplay-Italic.ttf", "PlayfairDisplay-SemiBoldItalic.ttf", "georgiai.ttf", "timesi.ttf"],
+            ["italic"],
+        )
+        or sans_regular
+    )
 
     return {
         "sans_regular": sans_regular,
@@ -109,7 +123,7 @@ def _suggest_highlight_word(text: str) -> str:
     stopwords = {
         "the", "and", "for", "with", "that", "this", "from", "your", "have", "will",
         "into", "about", "what", "when", "they", "their", "been", "were", "are", "hai",
-        "aur", "mein", "kar", "ke", "ka", "ki", "se", "ko", "bhi", "toh",
+        "aur", "mein", "kar", "ke", "ka", "ki", "se", "ko", "bhi", "toh", "hain",
     }
     words = [re.sub(r"^[^\w]+|[^\w]+$", "", w) for w in text.split()]
     candidates = [w for w in words if len(w) >= 4 and w.lower() not in stopwords]
@@ -159,24 +173,24 @@ def normalize_caption_rows(
     *,
     max_duration: float,
 ) -> list[dict[str, Any]]:
-    """Validate and clean caption rows coming from st.data_editor."""
+    """Validate and clean caption rows coming from st.data_editor or Edit Plan JSON."""
     cleaned: list[dict[str, Any]] = []
     for row in rows:
-        text = str(row.get("Caption Text") or "").strip()
+        text = str(row.get("Caption Text") or row.get("text") or "").strip()
         if not text:
             continue
         try:
-            start = float(row.get("Start (s)", 0.0))
+            start = float(row.get("Start (s)", row.get("start", 0.0)))
         except (TypeError, ValueError):
             start = 0.0
         try:
-            end = float(row.get("End (s)", start + 2.0))
+            end = float(row.get("End (s)", row.get("end", start + 2.0)))
         except (TypeError, ValueError):
             end = start + 2.0
 
         start = clamp(start, 0.0, max(0.0, max_duration - 0.1))
         end = clamp(end, start + 0.25, max_duration)
-        highlight = str(row.get("Highlight Word") or "").strip()
+        highlight = str(row.get("Highlight Word") or row.get("highlight") or "").strip()
         cleaned.append({
             "Start (s)": round(start, 2),
             "End (s)": round(end, 2),
@@ -224,8 +238,11 @@ def _is_highlight_token(token: str, highlight_lower: str) -> bool:
     stripped = re.sub(r"^[^\w]+|[^\w]+$", "", token).lower()
     if stripped == highlight_lower:
         return True
-    # Support multi-word highlight phrase matching individual words
-    highlight_parts = {re.sub(r"^[^\w]+|[^\w]+$", "", p).lower() for p in highlight_lower.split() if p.strip()}
+    highlight_parts = {
+        re.sub(r"^[^\w]+|[^\w]+$", "", p).lower()
+        for p in highlight_lower.split()
+        if p.strip()
+    }
     return bool(stripped and stripped in highlight_parts)
 
 
@@ -240,11 +257,7 @@ def render_caption_pill(
     pill_rgba: tuple[int, int, int, int] = (15, 23, 42, 220),
     border_rgba: tuple[int, int, int, int] = (248, 250, 252, 60),
 ) -> tuple[Image.Image, dict[str, int]]:
-    """Render a rounded RGBA subtitle pill locked inside the proportional social safe zone.
-
-    Returns `(PIL.Image.Image, placement)` where placement has `{x, y, width, height, safe_zone}`.
-    If `output_path` is provided, writes the transparent PNG to disk.
-    """
+    """Render a rounded RGBA subtitle pill locked inside the proportional social safe zone."""
     target_w, target_h = resolution
     zone = safe_zone_for_resolution(target_w, target_h)
     safe_w = max(120, zone["x_max"] - zone["x_min"])
@@ -320,13 +333,11 @@ def render_caption_pill(
                 x_cursor += space_w
             fnt = bold_font if is_hi else reg_font
             fill = accent_rgb if is_hi else white_rgb
-            # Subtle shadow for extra crispness
             d.text((x_cursor + 1, y_cursor + 1), tok, font=fnt, fill=(0, 0, 0, 140))
             d.text((x_cursor, y_cursor), tok, font=fnt, fill=fill)
             x_cursor += tw
         y_cursor += line_h
 
-    # Anchor strictly inside proportional safe zone
     zone_center_x = (zone["x_min"] + zone["x_max"]) / 2.0
     zone_center_y = (zone["y_min"] + zone["y_max"]) / 2.0
     pos_x = int(round(zone_center_x - pill_w / 2.0))
@@ -355,9 +366,10 @@ def render_caption_preview_canvas(
     resolution: tuple[int, int] = (1080, 1920),
     accent_hex: str = DEFAULT_PRIMARY_ACCENT,
     bg_hex: str = DEFAULT_BG_HEX,
+    bg_image_path: str | Path | None = None,
     preview_width: int = 360,
 ) -> Image.Image:
-    """Render a scaled mock frame illustrating safe-zone placement of a caption pill."""
+    """Render a scaled safe-zone preview frame (uses real blurred uploaded frame if provided)."""
     target_w, target_h = resolution
     pill_img, placement = render_caption_pill(
         text,
@@ -367,10 +379,28 @@ def render_caption_preview_canvas(
     )
     zone = placement["safe_zone"]
 
-    canvas = Image.new("RGBA", (target_w, target_h), hex_to_rgb(bg_hex) + (255,))
-    draw = ImageDraw.Draw(canvas)
+    if bg_image_path and Path(bg_image_path).is_file():
+        with Image.open(bg_image_path) as raw:
+            src = raw.convert("RGB")
+            src_ratio = src.width / max(1, src.height)
+            tgt_ratio = target_w / max(1, target_h)
+            if src_ratio > tgt_ratio:
+                new_h = target_h
+                new_w = int(round(new_h * src_ratio))
+            else:
+                new_w = target_w
+                new_h = int(round(new_w / max(0.01, src_ratio)))
+            src = src.resize((new_w, new_h), Image.Resampling.LANCZOS)
+            left = (new_w - target_w) // 2
+            top = (new_h - target_h) // 2
+            cropped = src.crop((left, top, left + target_w, top + target_h))
+            blurred = cropped.filter(ImageFilter.GaussianBlur(radius=14)).convert("RGBA")
+            scrim = Image.new("RGBA", (target_w, target_h), (8, 12, 24, 115))
+            canvas = Image.alpha_composite(blurred, scrim)
+    else:
+        canvas = Image.new("RGBA", (target_w, target_h), hex_to_rgb(bg_hex) + (255,))
 
-    # Subtle right-side social UI rail mock (only for vertical 9:16)
+    draw = ImageDraw.Draw(canvas)
     if target_h > target_w:
         ui_x = int(round(target_w * 0.84))
         for i in range(4):
@@ -378,10 +408,9 @@ def render_caption_preview_canvas(
             r = int(round(target_w * 0.032))
             draw.ellipse([ui_x - r, cy - r, ui_x + r, cy + r], outline=(248, 250, 252, 70), width=3)
 
-    # Safe-zone highlight box
     draw.rectangle(
         [zone["x_min"], zone["y_min"], zone["x_max"], zone["y_max"]],
-        outline=hex_to_rgb(accent_hex) + (180,),
+        outline=hex_to_rgb(accent_hex) + (190,),
         width=max(2, int(round(target_w * 0.004))),
     )
     label_font = load_font("sans_regular", max(14, int(round(target_w * 0.022))))
@@ -389,7 +418,7 @@ def render_caption_preview_canvas(
         (zone["x_min"] + 8, max(8, zone["y_min"] - int(round(target_w * 0.036)))),
         f"Safe Zone ({zone['x_min']}–{zone['x_max']}px)",
         font=label_font,
-        fill=hex_to_rgb(accent_hex) + (220,),
+        fill=hex_to_rgb(accent_hex) + (230,),
     )
     canvas.alpha_composite(pill_img, (placement["x"], placement["y"]))
 
@@ -398,135 +427,118 @@ def render_caption_preview_canvas(
     return canvas.resize((preview_width, preview_h), Image.Resampling.LANCZOS).convert("RGB")
 
 
-def render_title_card_png(
+def render_title_overlay_png(
     output_path: str | Path,
     *,
     resolution: tuple[int, int] = (1080, 1920),
-    headline: str = "AutoReel Studio",
+    headline: str = "",
     subtitle: str = "",
     sponsor_line: str = "",
     eyebrow: str = "",
     logo_path: str | Path | None = None,
-    bg_hex: str = DEFAULT_BG_HEX,
     primary_accent_hex: str = DEFAULT_PRIMARY_ACCENT,
     secondary_accent_hex: str = DEFAULT_SECONDARY_ACCENT,
     text_hex: str = DEFAULT_TEXT_HEX,
 ) -> Path:
-    """Render a crisp editorial Act 1 hook or Act 3 branded outro card PNG."""
+    """Render a transparent RGBA typography/logo overlay for Act 1 Hook & Act 3 Outro cards.
+
+    Composited directly over a darkened, `boxblur=20:5` frame from the user's own uploaded
+    photo or video — zero solid placeholder shapes and zero hardcoded text.
+    """
+    _ = secondary_accent_hex
     w, h = resolution
-    base = Image.new("RGBA", (w, h), hex_to_rgb(bg_hex) + (255,))
-    draw = ImageDraw.Draw(base)
+    overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
 
     accent = hex_to_rgb(primary_accent_hex)
-    sec = hex_to_rgb(secondary_accent_hex)
     white = hex_to_rgb(text_hex)
-
-    # Subtle layered geometric accents (zero heavy numpy arrays)
-    draw.ellipse(
-        [-int(w * 0.25), -int(h * 0.12), int(w * 0.8), int(h * 0.42)],
-        fill=accent + (26,),
-    )
-    draw.ellipse(
-        [int(w * 0.35), int(h * 0.62), int(w * 1.25), int(h * 1.12)],
-        fill=sec + (22,),
-    )
-    margin = int(round(w * 0.08))
-    draw.rounded_rectangle(
-        [margin // 2, margin // 2, w - margin // 2, h - margin // 2],
-        radius=int(round(min(w, h) * 0.03)),
-        outline=white + (34,),
-        width=max(2, int(round(min(w, h) * 0.0025))),
-    )
-
     scale = min(w, h) / 1080.0
     max_content_w = int(round(w * 0.80))
     center_x = w // 2
-    y_cursor = int(round(h * 0.28))
+    y_cursor = int(round(h * 0.30))
 
     if logo_path and Path(logo_path).is_file():
         try:
             with Image.open(logo_path) as logo_raw:
                 logo = logo_raw.convert("RGBA")
-                max_logo_w = int(round(w * 0.28))
-                max_logo_h = int(round(h * 0.14))
-                logo.thumbnail((max_logo_w, max_logo_h), Image.Resampling.LANCZOS)
+                logo.thumbnail((int(round(w * 0.28)), int(round(h * 0.14))), Image.Resampling.LANCZOS)
                 lx = center_x - logo.width // 2
-                ly = int(round(h * 0.17))
-                base.alpha_composite(logo, (lx, ly))
-                y_cursor = max(y_cursor, ly + logo.height + int(round(48 * scale)))
+                ly = int(round(h * 0.16))
+                overlay.alpha_composite(logo, (lx, ly))
+                y_cursor = max(y_cursor, ly + logo.height + int(round(46 * scale)))
         except Exception:
             pass
 
     if eyebrow.strip():
-        eyebrow_font = load_font("sans_bold", max(16, int(round(28 * scale))))
+        eyebrow_font = load_font("sans_bold", max(15, int(round(26 * scale))))
         eb = eyebrow.strip().upper()
         ew = draw.textlength(eb, font=eyebrow_font)
-        pill_pad_x = int(round(26 * scale))
-        pill_pad_y = int(round(12 * scale))
-        pw = int(ew + pill_pad_x * 2)
-        ph = int(round(32 * scale + pill_pad_y * 2))
+        pad_x = int(round(26 * scale))
+        pad_y = int(round(11 * scale))
+        pw = min(max_content_w, int(ew + pad_x * 2))
+        ph = int(round(30 * scale + pad_y * 2))
         px = center_x - pw // 2
         draw.rounded_rectangle(
             [px, y_cursor, px + pw, y_cursor + ph],
             radius=ph // 2,
-            fill=accent + (40,),
-            outline=accent + (180,),
+            fill=(15, 23, 42, 185),
+            outline=accent + (220,),
             width=max(1, int(round(2 * scale))),
         )
-        draw.text((center_x - ew / 2.0, y_cursor + pill_pad_y), eb, font=eyebrow_font, fill=accent + (255,))
-        y_cursor += ph + int(round(44 * scale))
+        draw.text((center_x - min(ew, pw - 20) / 2.0, y_cursor + pad_y), eb, font=eyebrow_font, fill=accent + (255,))
+        y_cursor += ph + int(round(40 * scale))
 
-    # Headline in serif italic for editorial polish
-    head_size = max(32, int(round(84 * scale)))
-    head_font = load_font("serif_italic", head_size)
-    head_lines = _wrap_tokens_into_lines(draw, headline.strip() or "AutoReel Studio", head_font, max_content_w, max_lines=3)
-    while head_size > 30:
+    if headline.strip():
+        head_size = max(30, int(round(80 * scale)))
         head_font = load_font("serif_italic", head_size)
-        head_lines = _wrap_tokens_into_lines(draw, headline.strip() or "AutoReel Studio", head_font, max_content_w, max_lines=3)
-        if max((draw.textbbox((0, 0), ln, font=head_font)[2] for ln in head_lines), default=0) <= max_content_w:
-            break
-        head_size -= 4
+        head_lines = _wrap_tokens_into_lines(draw, headline.strip(), head_font, max_content_w, max_lines=3)
+        while head_size > 28:
+            head_font = load_font("serif_italic", head_size)
+            head_lines = _wrap_tokens_into_lines(draw, headline.strip(), head_font, max_content_w, max_lines=3)
+            if max((draw.textbbox((0, 0), ln, font=head_font)[2] for ln in head_lines), default=0) <= max_content_w:
+                break
+            head_size -= 4
 
-    line_step = int(round(head_size * 1.18))
-    for ln in head_lines:
-        lw = draw.textlength(ln, font=head_font)
-        draw.text((center_x - lw / 2.0 + 2, y_cursor + 3), ln, font=head_font, fill=(0, 0, 0, 120))
-        draw.text((center_x - lw / 2.0, y_cursor), ln, font=head_font, fill=white + (255,))
-        y_cursor += line_step
+        line_step = int(round(head_size * 1.18))
+        for ln in head_lines:
+            lw = draw.textlength(ln, font=head_font)
+            draw.text((center_x - lw / 2.0 + 2, y_cursor + 3), ln, font=head_font, fill=(0, 0, 0, 175))
+            draw.text((center_x - lw / 2.0, y_cursor), ln, font=head_font, fill=white + (255,))
+            y_cursor += line_step
 
-    # Gold accent bar
-    y_cursor += int(round(28 * scale))
-    bar_w = int(round(130 * scale))
-    bar_h = max(4, int(round(7 * scale)))
-    draw.rounded_rectangle(
-        [center_x - bar_w // 2, y_cursor, center_x + bar_w // 2, y_cursor + bar_h],
-        radius=bar_h // 2,
-        fill=accent + (255,),
-    )
-    y_cursor += bar_h + int(round(36 * scale))
+        y_cursor += int(round(24 * scale))
+        bar_w = int(round(126 * scale))
+        bar_h = max(4, int(round(6 * scale)))
+        draw.rounded_rectangle(
+            [center_x - bar_w // 2, y_cursor, center_x + bar_w // 2, y_cursor + bar_h],
+            radius=bar_h // 2,
+            fill=accent + (255,),
+        )
+        y_cursor += bar_h + int(round(32 * scale))
 
     if subtitle.strip():
         sub_font = load_font("sans_regular", max(18, int(round(36 * scale))))
         sub_lines = _wrap_tokens_into_lines(draw, subtitle.strip(), sub_font, max_content_w, max_lines=3)
-        sub_step = int(round(44 * scale))
+        sub_step = int(round(46 * scale))
         for ln in sub_lines:
             lw = draw.textlength(ln, font=sub_font)
-            draw.text((center_x - lw / 2.0, y_cursor), ln, font=sub_font, fill=white + (215,))
+            draw.text((center_x - lw / 2.0 + 1, y_cursor + 2), ln, font=sub_font, fill=(0, 0, 0, 160))
+            draw.text((center_x - lw / 2.0, y_cursor), ln, font=sub_font, fill=white + (235,))
             y_cursor += sub_step
 
     if sponsor_line.strip():
         sp_font = load_font("sans_bold", max(14, int(round(26 * scale))))
-        sp_text = sponsor_line.strip()
-        sp_lines = _wrap_tokens_into_lines(draw, sp_text, sp_font, max_content_w, max_lines=2)
+        sp_lines = _wrap_tokens_into_lines(draw, sponsor_line.strip(), sp_font, max_content_w, max_lines=2)
         sp_y = h - int(round(h * 0.14))
         for ln in sp_lines:
             lw = draw.textlength(ln, font=sp_font)
-            draw.text((center_x - lw / 2.0, sp_y), ln, font=sp_font, fill=accent + (235,))
+            draw.text((center_x - lw / 2.0 + 1, sp_y + 1), ln, font=sp_font, fill=(0, 0, 0, 165))
+            draw.text((center_x - lw / 2.0, sp_y), ln, font=sp_font, fill=accent + (245,))
             sp_y += int(round(34 * scale))
 
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    base.convert("RGB").save(out, format="PNG")
+    overlay.save(out, format="PNG")
     return out
 
 
@@ -541,16 +553,16 @@ def render_top_badge_png(
     """Render a sleek top context badge PNG anchored safely below the top margin."""
     w, h = resolution
     scale = min(w, h) / 1080.0
-    font = load_font("sans_bold", max(14, int(round(26 * scale))))
+    font = load_font("sans_bold", max(14, int(round(25 * scale))))
     scratch = Image.new("RGBA", (8, 8), (0, 0, 0, 0))
     sd = ImageDraw.Draw(scratch)
     label = badge_text.strip()
     tw = float(sd.textlength(label, font=font))
-    pad_x = int(round(24 * scale))
-    pad_y = int(round(12 * scale))
-    dot_space = int(round(22 * scale))
-    pw = min(int(round(w * 0.84)), max(120, int(math.ceil(tw + dot_space + pad_x * 2))))
-    ph = max(36, int(round(32 * scale + pad_y * 2)))
+    pad_x = int(round(22 * scale))
+    pad_y = int(round(11 * scale))
+    dot_space = int(round(20 * scale))
+    pw = min(int(round(w * 0.84)), max(110, int(math.ceil(tw + dot_space + pad_x * 2))))
+    ph = max(34, int(round(30 * scale + pad_y * 2)))
 
     img = Image.new("RGBA", (pw, ph), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
@@ -560,14 +572,14 @@ def render_top_badge_png(
         [1, 1, pw - 2, ph - 2],
         radius=ph // 2,
         fill=(15, 23, 42, 215),
-        outline=accent + (180,),
+        outline=accent + (190,),
         width=max(1, int(round(2 * scale))),
     )
-    dot_r = max(4, int(round(6 * scale)))
+    dot_r = max(4, int(round(5 * scale)))
     dot_cx = pad_x + dot_r
     dot_cy = ph // 2
     d.ellipse([dot_cx - dot_r, dot_cy - dot_r, dot_cx + dot_r, dot_cy + dot_r], fill=accent + (255,))
-    text_y = (ph - int(round(28 * scale))) // 2 - 1
+    text_y = (ph - int(round(27 * scale))) // 2 - 1
     d.text((pad_x + dot_space, text_y), label, font=font, fill=white + (255,))
 
     out = Path(output_path)

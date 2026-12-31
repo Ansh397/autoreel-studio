@@ -1,19 +1,20 @@
-# AutoReel Studio
+# AutoReel Studio v2.0
 
-Lightweight, GitHub-ready **Streamlit + FFmpeg + Pillow** social reel generator designed for **Streamlit Community Cloud** (2 CPU cores, 2.7 GB RAM, zero headless browser dependencies).
+Lightweight, GitHub-ready **Streamlit + FFmpeg + Pillow** AI Story Director & multi-track social reel generator engineered for **Streamlit Community Cloud** (2 CPU cores, 2.7 GB RAM, zero headless browser dependencies).
 
-Upload raw video clips (A-Roll & B-Roll), photos, background music, and an optional reference reel to output a deterministic **CFR H.264 (`yuv420p`) + AAC 48 kHz stereo MP4** complete with blurred ambient backdrops, beat-synced photo collages, ducked warm audio mastered to `-14 LUFS`, Hinglish-safe RGBA caption pills locked inside the 9:16 social safe zone, and an automated post-render QA scorecard.
+v2.0 inspects **all** uploaded media first — keyframes, rotation/aspect flags, dark/lens-block and blur defects, silence dead-air, optional transcripts, and reference BPM/palette — drafts an editable **JSON Edit Plan**, and renders strictly from the approved plan with a **decoupled continuous A-Roll audio spine**, **muted B-roll cutaways**, **mandatory ducked music (-14 LUFS)**, real darkened `boxblur=20:5` media backdrops, and **zero hardcoded placeholder text**.
 
 ---
 
-## Features
+## 5-Step Workflow
 
-- **Asset Triage & Metadata (`core/probe.py`)** — Deterministic `ffprobe` JSON inspection, smartphone `90°`/`270°` rotation guard, aspect-ratio mismatch detection, optional OpenCV Laplacian blur triage, and actionable warnings (`<1.5s`, missing audio, `>1080p` downscale offer).
-- **Reference Reel Dissection (`core/reference_analyzer.py`)** — Extracts audio to 22,050 Hz mono WAV for `librosa` BPM/beat tracking, builds a quantized 160×90 keyframe color palette with Pillow, detects scene-cut cadence via FFmpeg `select='gt(scene,0.35)'`, and exports a reusable JSON style blueprint (graceful fallback: `92 BPM`, `#F5B731` marigold gold).
-- **Audio Mixing, Ducking & Mastering (`core/audio_engine.py`)** — Pitch-preserving `atempo` chaining, `-15 LUFS` speech normalization, looped/faded music bed with optional `1400 Hz` low-pass filter under speech, smooth dynamic ducking (`0.12` speech / `0.65` intro-outro), and 2-pass `loudnorm` (`-14.0 LUFS`, `TP=-1.2`, `LRA=7`) at `48 kHz` stereo.
-- **Hinglish-Safe Subtitles (`core/caption_engine.py`)** — Optional lazy `faster-whisper` (`tiny`/`base`, CPU `int8`) wrapped in `@st.cache_resource` (never loaded on startup), editable `st.data_editor` table, crisp Pillow RGBA rounded pill overlays (`rgba(15,23,42,220)`), and proportional 9:16 safe-zone locking (`x=120–780 px`, `y=1126–1245 px` on `1080×1920`).
-- **Low-RAM Multi-Track Composer (`core/composer.py`)** — Sequential temp-file rendering inside `tempfile.TemporaryDirectory()` (auto-cleaned after every render). Modular 3-Act blueprint (hook card + beat-synced photo collage, A-Roll/B-Roll story with blurred ambient backdrop, branded outro card), `xfade` crossfade/dip-to-black transitions, Ken Burns `zoompan`, top context badges, and watermark toggle.
-- **Automated QA Gate (`core/qa_report.py`)** — Runs `blackdetect`, `freezedetect`, `silencedetect`, `ebur128=peak=true`, and `ffprobe` container verification into a `PASS / WARN / FAIL` scorecard.
+| Step | Tab | Core Module(s) | Purpose |
+| :--- | :--- | :--- | :--- |
+| 1 | **Upload & Triage** | `core/probe.py` | Upload raw videos, photos, logo, music, optional voiceover & reference reel. Preview 3-frame keyframe strips, rotation/blur warnings, and assign `Auto / A-Roll / B-Roll / Skip` roles. |
+| 2 | **AI Director Plan** | `core/ai_director.py`, `core/reference_analyzer.py` | Run defect & trim scanning + reference BPM/palette analysis. Generate a strict JSON Edit Plan via **Gemini (`gemini-2.5-flash`)**, **OpenAI-compatible API** (OpenAI / Groq / OpenRouter / Ollama), or **deterministic fallback** when no key is provided. |
+| 3 | **Review & Fine-Tune** | `core/caption_engine.py` | Edit story titles, credits, audio spine trim/speed, timeline segments, per-segment badges, and Hinglish caption pills with live RGBA pill + safe-zone preview over an uploaded frame. |
+| 4 | **Audio & Render** | `core/audio_engine.py`, `core/composer.py` | Confirm music duck (`0.12`), swell (`0.65`), LPF (`1400 Hz`), target LUFS (`-14.0`), resolution, FPS, and transitions. Execute the approved JSON Edit Plan sequentially in a self-cleaning temp workspace. |
+| 5 | **QA & Export** | `core/qa_report.py` | Preview final MP4, review automated QA scorecard (`blackdetect`, `freezedetect`, `silencedetect`, `ebur128`, `ffprobe` container check), and download MP4 + final JSON Edit Plan. |
 
 ---
 
@@ -21,9 +22,9 @@ Upload raw video clips (A-Roll & B-Roll), photos, background music, and an optio
 
 ```text
 autoreel-studio/
-├── app.py                     # 4-tab Streamlit UI
+├── app.py                     # 5-tab Streamlit Studio UI
 ├── packages.txt               # System dependency for Streamlit Cloud: ffmpeg
-├── requirements.txt           # Python dependencies (no headless browser deps)
+├── requirements.txt           # CPU-only Python dependencies + google-genai & openai
 ├── .streamlit/
 │   └── config.toml            # Upload limit (200 MB), XSRF protection & dark theme
 ├── .gitignore                 # Ignores .venv/, temp/, out/, __pycache__/, *.mp4
@@ -31,72 +32,62 @@ autoreel-studio/
 ├── core/
 │   ├── __init__.py            # Binary lookup, safe-zone math & color helpers
 │   ├── probe.py               # ffprobe metadata, rotation guard & blur triage
-│   ├── reference_analyzer.py  # BPM/beat tracking & palette extraction
-│   ├── audio_engine.py        # atempo, ducking envelope, LPF & 2-pass loudnorm
-│   ├── caption_engine.py      # Lazy faster-whisper & Pillow RGBA pill renderer
-│   ├── composer.py            # Sequential low-RAM 3-Act FFmpeg assembler
-│   └── qa_report.py           # black/freeze/silence/ebur128 + container QA
+│   ├── reference_analyzer.py  # librosa BPM/beat tracking & Pillow palette extraction
+│   ├── ai_director.py         # Multimodal Edit Plan generator, defect scan & validator
+│   ├── audio_engine.py        # Decoupled voice spine, filter_complex ducking & 2-pass loudnorm
+│   ├── caption_engine.py      # Lazy faster-whisper & Pillow RGBA pill / overlay renderers
+│   ├── composer.py            # Plan-driven multi-track FFmpeg assembler (-an B-roll, blurred backdrops)
+│   └── qa_report.py           # black/freeze/silence/ebur128 + container verification
 ├── assets/
 │   └── fonts/                 # Inter Regular/Bold & Playfair Display Italic TTFs
 ├── temp/                      # Ephemeral workspace (gitignored, auto-cleaned)
-└── out/                       # Rendered MP4s & JSON blueprints (gitignored)
+└── out/                       # Rendered MP4s & JSON Edit Plans (gitignored)
 ```
 
 ---
 
-## Local Setup (Windows / macOS / Linux)
+## Local Setup
 
-1. **System requirement**: Install **FFmpeg** (includes `ffprobe`) and ensure both are on `PATH`:
-   - Windows: `winget install Gyan.FFmpeg`
-   - macOS: `brew install ffmpeg`
-   - Ubuntu/Debian: `sudo apt update && sudo apt install -y ffmpeg`
+```bash
+python -m venv .venv
+# Windows PowerShell:
+.\.venv\Scripts\Activate.ps1
+# macOS / Linux:
+source .venv/bin/activate
 
-2. **Create and activate a virtual environment**:
-   ```bash
-   python -m venv .venv
-   # Windows PowerShell:
-   .\.venv\Scripts\Activate.ps1
-   # macOS / Linux:
-   source .venv/bin/activate
-   ```
+pip install -r requirements.txt
+streamlit run app.py
+```
 
-3. **Install dependencies**:
-   ```bash
-   pip install -r requirements.txt
-   ```
+Ensure `ffmpeg` and `ffprobe` are installed on `PATH` (`winget install Gyan.FFmpeg` / `brew install ffmpeg` / `sudo apt install ffmpeg`).
 
-4. **Run AutoReel Studio**:
-   ```bash
-   streamlit run app.py
-   ```
+---
+
+## Optional AI Director API Keys (Streamlit Secrets)
+
+AutoReel Studio works **without any API key** using its deterministic rule-based planner. To enable multimodal Gemini or OpenAI-compatible Edit Planning, add secrets via **Streamlit Cloud → App Settings → Secrets** (or paste them into Tab 2):
+
+```toml
+GEMINI_API_KEY = "your-gemini-key"
+# Or OpenAI-compatible (Groq / OpenRouter / OpenAI / local Ollama):
+# OPENAI_API_KEY = "your-key"
+# OPENAI_BASE_URL = "https://api.groq.com/openai/v1"
+# OPENAI_MODEL = "llama-3.3-70b-versatile"
+```
 
 ---
 
 ## Deploy to Streamlit Community Cloud
 
-1. Commit and push this repository to GitHub (make sure `assets/fonts/*.ttf`, `packages.txt`, `requirements.txt`, and `.streamlit/config.toml` are committed; `.venv/`, `temp/`, and `out/` stay ignored via `.gitignore`).
-   ```bash
-   git add .
-   git commit -m "Initial AutoReel Studio build"
-   git remote add origin https://github.com/<your-username>/<your-repo>.git
-   git push -u origin main
-   ```
-2. Sign in to [share.streamlit.io](https://share.streamlit.io) and click **Create app**.
-3. Configure deployment:
-   - **Repository**: `<your-username>/<your-repo>`
-   - **Branch**: `main`
-   - **Main file path**: `app.py`
-4. Click **Deploy!** Streamlit Community Cloud automatically installs `ffmpeg` from `packages.txt` and Python packages from `requirements.txt`.
-
-> **Resource Notes (Community Cloud Free Tier)**  
-> - Keep **Auto-downscale clips above 1080p** enabled to stay comfortably within the 2.7 GB RAM ceiling.  
-> - Choose `720×1280` for fastest preview renders or `1080×1920` for final HD export.  
-> - Whisper (`tiny` recommended) downloads once lazily on first click of **Auto-Transcribe Audio**.
+1. Push to GitHub on branch `main`.
+2. Open [share.streamlit.io](https://share.streamlit.io) → **Create app**.
+3. Select repository `Ansh397/autoreel-studio`, branch `main`, main file `app.py`, and click **Deploy**.
+4. Subsequent pushes to `main` trigger automatic redeploys.
 
 ---
 
 ## Fonts & Licensing
 
-Bundled static fonts in `assets/fonts/` ensure identical typography across Windows, macOS, and Linux Streamlit Cloud:
-- `Inter-Regular.ttf` & `Inter-Bold.ttf` (SIL Open Font License 1.1)
-- `PlayfairDisplay-Italic.ttf` (SIL Open Font License 1.1)
+Bundled static fonts in `assets/fonts/` (SIL Open Font License 1.1):
+- `Inter-Regular.ttf` & `Inter-Bold.ttf`
+- `PlayfairDisplay-Italic.ttf`
