@@ -4,8 +4,14 @@ from __future__ import annotations
 
 import colorsys
 import os
+import platform
 import shutil
+import stat
 import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
 from pathlib import Path
 from typing import Iterable, Sequence
 
@@ -67,16 +73,110 @@ def _search_windows_media_binary(exe_name: str) -> str | None:
     return None
 
 
+_STATIC_FFMPEG_CACHE = Path.home() / ".cache" / "autoreel_ffmpeg" / "bin"
+
+
+def _search_posix_media_binary(bin_name: str) -> str | None:
+    """Fallback lookup across standard Linux/macOS binary directories and static cache."""
+    if os.name == "nt":
+        return None
+    candidates = [
+        _STATIC_FFMPEG_CACHE / bin_name,
+        Path("/usr/bin") / bin_name,
+        Path("/usr/local/bin") / bin_name,
+        Path("/bin") / bin_name,
+        Path("/opt/conda/bin") / bin_name,
+        Path("/opt/homebrew/bin") / bin_name,
+        Path.home() / ".local" / "bin" / bin_name,
+    ]
+    for candidate in candidates:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
+def _bootstrap_linux_static_ffmpeg() -> str | None:
+    """Download static Linux ffmpeg + ffprobe once into user cache if apt didn't provide them."""
+    if not sys.platform.startswith("linux"):
+        return None
+
+    arch = platform.machine().lower()
+    if arch in {"x86_64", "amd64"}:
+        urls = [
+            "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz",
+            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz",
+        ]
+    elif arch in {"aarch64", "arm64"}:
+        urls = [
+            "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-arm64-static.tar.xz",
+            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linuxarm64-gpl.tar.xz",
+        ]
+    else:
+        return None
+
+    _STATIC_FFMPEG_CACHE.mkdir(parents=True, exist_ok=True)
+    ffmpeg_dst = _STATIC_FFMPEG_CACHE / "ffmpeg"
+    ffprobe_dst = _STATIC_FFMPEG_CACHE / "ffprobe"
+    if ffmpeg_dst.is_file() and ffprobe_dst.is_file():
+        return None
+
+    last_err: Exception | None = None
+    for url in urls:
+        try:
+            with tempfile.TemporaryDirectory(prefix="autoreel_ffdl_") as tmp_str:
+                archive = Path(tmp_str) / "ffmpeg_static.tar.xz"
+                req = urllib.request.Request(url, headers={"User-Agent": "AutoReelStudio/2.0"})
+                with urllib.request.urlopen(req, timeout=90) as resp, archive.open("wb") as fh:
+                    shutil.copyfileobj(resp, fh, length=1024 * 1024)
+
+                with tarfile.open(archive, mode="r:xz") as tf:
+                    for member in tf.getmembers():
+                        base = Path(member.name).name
+                        if member.isfile() and base in {"ffmpeg", "ffprobe"}:
+                            src_f = tf.extractfile(member)
+                            if src_f is None:
+                                continue
+                            target = _STATIC_FFMPEG_CACHE / base
+                            tmp_target = target.with_suffix(".tmp")
+                            with src_f, tmp_target.open("wb") as out_f:
+                                shutil.copyfileobj(src_f, out_f, length=1024 * 1024)
+                            mode = tmp_target.stat().st_mode
+                            tmp_target.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+                            tmp_target.replace(target)
+
+            if ffmpeg_dst.is_file() and ffprobe_dst.is_file():
+                os.environ["PATH"] = f"{_STATIC_FFMPEG_CACHE}{os.pathsep}{os.environ.get('PATH', '')}"
+                return None
+        except Exception as exc:
+            last_err = exc
+            continue
+    return str(last_err) if last_err else "Static FFmpeg download failed."
+
+
 def get_binary_path(name: str) -> str:
-    """Resolve an external binary (`ffmpeg` or `ffprobe`) on PATH or known install locations."""
+    """Resolve an external binary (`ffmpeg` or `ffprobe`) on PATH, common dirs, or static cache."""
     found = shutil.which(name)
     if found:
         return found
 
-    exe_name = f"{name}.exe" if os.name == "nt" and not name.endswith(".exe") else name
-    fallback = _search_windows_media_binary(exe_name)
-    if fallback:
-        return fallback
+    if os.name == "nt":
+        exe_name = f"{name}.exe" if not name.endswith(".exe") else name
+        fallback = _search_windows_media_binary(exe_name)
+        if fallback:
+            return fallback
+    else:
+        fallback = _search_posix_media_binary(name)
+        if fallback:
+            return fallback
+        dl_err = _bootstrap_linux_static_ffmpeg()
+        fallback = _search_posix_media_binary(name)
+        if fallback:
+            return fallback
+        detail = f" Static fallback error: {dl_err}" if dl_err else ""
+        raise RuntimeError(
+            f"Required binary '{name}' was not found on PATH or standard Linux dirs.{detail} "
+            "On Streamlit Cloud, ensure `packages.txt` contains `ffmpeg` and click Reboot app."
+        )
 
     raise RuntimeError(
         f"Required binary '{name}' was not found on PATH. "

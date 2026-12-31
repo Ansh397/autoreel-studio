@@ -171,20 +171,25 @@ def _get_cached_whisper(model_size: str) -> Any:
     return load_whisper_model(model_size=model_size)
 
 
-@st.cache_data(ttl=300, show_spinner=False)
 def _check_runtime_status() -> dict[str, Any]:
+    errors: list[str] = []
     try:
-        ffmpeg_ok = bool(get_ffmpeg_path())
-    except RuntimeError:
+        ffmpeg_path = get_ffmpeg_path()
+        ffmpeg_ok = bool(ffmpeg_path)
+    except RuntimeError as exc:
         ffmpeg_ok = False
+        errors.append(str(exc))
     try:
-        ffprobe_ok = bool(get_ffprobe_path())
-    except RuntimeError:
+        ffprobe_path = get_ffprobe_path()
+        ffprobe_ok = bool(ffprobe_path)
+    except RuntimeError as exc:
         ffprobe_ok = False
+        errors.append(str(exc))
     fonts = discover_fonts()
     return {
         "ffmpeg": ffmpeg_ok,
         "ffprobe": ffprobe_ok,
+        "errors": errors,
         "whisper": has_faster_whisper(),
         "sans_font": fonts["sans_regular"].name if fonts["sans_regular"] else "fallback",
         "serif_font": fonts["serif_italic"].name if fonts["serif_italic"] else "fallback",
@@ -407,7 +412,8 @@ def _find_preview_backdrop(edit_plan: dict[str, Any] | None, media_map: dict[str
 # App Header
 # ---------------------------------------------------------------------------
 _init_session()
-rt = _check_runtime_status()
+with st.spinner("Checking FFmpeg & FFprobe runtime…"):
+    rt = _check_runtime_status()
 session_dir = Path(st.session_state["session_dir"])
 
 st.markdown(
@@ -427,7 +433,12 @@ st.markdown(
 )
 
 if not (rt["ffmpeg"] and rt["ffprobe"]):
-    st.error("FFmpeg / FFprobe binaries were not detected. Ensure `ffmpeg` is installed (`packages.txt` handles Streamlit Cloud).")
+    detail = "\n\n".join(rt.get("errors") or [])
+    st.error(
+        "FFmpeg / FFprobe binaries were not detected. On Streamlit Community Cloud, click "
+        "**Manage app → Reboot app** so `packages.txt` (`ffmpeg`) installs fresh."
+        + (f"\n\nDetails:\n`{detail}`" if detail else "")
+    )
     st.stop()
 
 # ---------------------------------------------------------------------------
