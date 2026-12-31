@@ -1,0 +1,32 @@
+# Python virtual environments
+.venv/
+venv/
+env/
+
+# Ephemeral runtime & rendered outputs
+temp/
+out/
+*.mp4
+*.mov
+*.mkv
+*.wav
+*.tmp
+
+# Python caches & bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+*.egg-info/
+
+# Streamlit secrets & local env
+.streamlit/secrets.toml
+.env
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+.vscode/
+.idea/

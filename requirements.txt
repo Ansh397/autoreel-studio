@@ -1,0 +1,7 @@
+streamlit>=1.38.0
+pillow>=10.0.0
+numpy>=1.26.0
+librosa>=0.10.2
+soundfile>=0.12.1
+opencv-python-headless>=4.9.0
+faster-whisper>=1.0.3
