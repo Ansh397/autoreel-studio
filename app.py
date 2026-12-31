@@ -11,6 +11,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+if not hasattr(np, "row_stack"):
+    np.row_stack = np.vstack
 import pandas as pd
 import streamlit as st
 
