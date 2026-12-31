@@ -789,6 +789,7 @@ def _build_deterministic_fallback_plan(
         },
         "timeline_segments": timeline_segments,
         "captions": captions,
+        "references_used": list((style_blueprint or {}).get("references_used") or []),
     }
 
 
@@ -837,7 +838,23 @@ def _build_director_prompt(
         "reference_style": {
             "bpm": (style_blueprint or {}).get("bpm", 92.0),
             "avg_shot_duration_sec": (style_blueprint or {}).get("avg_shot_duration_sec", DEFAULT_AVG_SHOT_SEC),
+            "blend_mode": (style_blueprint or {}).get("blend_mode", "default"),
+            "background_hex": ((style_blueprint or {}).get("palette") or {}).get("background_hex", "#0F172A"),
             "primary_accent_hex": ((style_blueprint or {}).get("palette") or {}).get("primary_accent_hex", DEFAULT_PRIMARY_ACCENT),
+            "secondary_accent_hex": ((style_blueprint or {}).get("palette") or {}).get("secondary_accent_hex", "#38BDF8"),
+            "references_used": [
+                {
+                    "filename": r.get("filename"),
+                    "bpm": r.get("bpm"),
+                    "avg_shot_duration_sec": r.get("avg_shot_duration_sec"),
+                    "palette": {
+                        "background_hex": (r.get("palette") or {}).get("background_hex"),
+                        "primary_accent_hex": (r.get("palette") or {}).get("primary_accent_hex"),
+                        "secondary_accent_hex": (r.get("palette") or {}).get("secondary_accent_hex"),
+                    },
+                }
+                for r in ((style_blueprint or {}).get("references_used") or [])
+            ],
         },
         "videos": compact_videos,
         "photos": compact_photos,
@@ -1131,6 +1148,9 @@ def validate_edit_plan(
         })
     clean_captions.sort(key=lambda c: (c["start"], c["end"]))
 
+    raw_refs = plan.get("references_used")
+    refs_used = list(raw_refs) if isinstance(raw_refs, list) else list(fb.get("references_used") or [])
+
     return {
         "project_title": _str_field("project_title", _humanize_stem(video_names[0] if video_names else (photo_names[0] if photo_names else "Media_Edit"))),
         "event_date_location": _str_field("event_date_location", ""),
@@ -1151,6 +1171,7 @@ def validate_edit_plan(
         },
         "timeline_segments": clean_segments,
         "captions": clean_captions,
+        "references_used": refs_used,
     }
 
 
@@ -1278,6 +1299,8 @@ def generate_edit_plan(
         logo_name=logo_filename,
         fallback_plan=fallback,
     )
+    if style_blueprint and style_blueprint.get("references_used") is not None:
+        validated["references_used"] = list(style_blueprint.get("references_used") or [])
     return validated, {
         "engine_used": engine_used,
         "notes": notes,

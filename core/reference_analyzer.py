@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import json
 import re
+import statistics
 import tempfile
+from collections import Counter
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import numpy as np
+if not hasattr(np, "row_stack"):
+    np.row_stack = np.vstack
 from PIL import Image
 
 from core import (
@@ -19,6 +23,7 @@ from core import (
     DEFAULT_SECONDARY_ACCENT,
     color_luminance,
     color_saturation,
+    hex_to_rgb,
     get_ffmpeg_path,
     rgb_to_hex,
     run_subprocess,
@@ -71,6 +76,8 @@ def default_style_blueprint(
             "all_hexes": [DEFAULT_BG_HEX, "#1E293B", DEFAULT_PRIMARY_ACCENT, DEFAULT_SECONDARY_ACCENT, "#F8FAFC"],
         },
         "safe_zone": safe_zone_for_resolution(w, h),
+        "blend_mode": "default",
+        "references_used": [],
         "used_fallback": True,
         "notes": [reason],
     }
@@ -342,6 +349,204 @@ def analyze_reference(
         "avg_shot_duration_sec": avg_shot,
         "palette": palette,
         "safe_zone": safe_zone_for_resolution(resolution[0], resolution[1]),
+        "used_fallback": False,
+        "notes": notes,
+    }
+
+
+def _extract_reference_thumbnail(video_path: Path, out_dir: Path, duration_sec: float) -> str | None:
+    """Extract a single lightweight JPEG thumbnail from the middle of a reference reel."""
+    ffmpeg = get_ffmpeg_path()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    safe_stem = re.sub(r"[^A-Za-z0-9_-]+", "_", video_path.stem)[:32]
+    out_jpg = out_dir / f"{safe_stem}_ref_thumb.jpg"
+    ts = max(0.0, round(duration_sec * 0.4, 3))
+    cmd = [
+        ffmpeg,
+        "-y",
+        "-v",
+        "error",
+        "-ss",
+        f"{ts:.3f}",
+        "-i",
+        str(video_path),
+        "-frames:v",
+        "1",
+        "-vf",
+        "scale=320:-2:force_original_aspect_ratio=decrease",
+        "-q:v",
+        "4",
+        str(out_jpg),
+    ]
+    res = run_subprocess(cmd, check=False, timeout=25.0)
+    if res.returncode == 0 and out_jpg.exists() and out_jpg.stat().st_size > 200:
+        return str(out_jpg)
+    return None
+
+
+def _merge_palettes(palettes: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Synthesize a unified dominant palette across multiple reference reels."""
+    freq: Counter[str] = Counter()
+    for pal in palettes:
+        # Upweight key role slots gently while keeping all quantized swatches represented
+        for key in ("background_hex", "primary_accent_hex", "secondary_accent_hex"):
+            hx = str(pal.get(key) or "").upper()
+            if hx.startswith("#") and len(hx) == 7:
+                freq[hx] += 2
+        for hx_raw in (pal.get("all_hexes") or []):
+            hx = str(hx_raw or "").upper()
+            if hx.startswith("#") and len(hx) == 7:
+                freq[hx] += 1
+
+    if not freq:
+        return {
+            "background_hex": DEFAULT_BG_HEX,
+            "primary_accent_hex": DEFAULT_PRIMARY_ACCENT,
+            "secondary_accent_hex": DEFAULT_SECONDARY_ACCENT,
+            "all_hexes": [DEFAULT_BG_HEX, DEFAULT_PRIMARY_ACCENT, DEFAULT_SECONDARY_ACCENT],
+        }
+
+    ranked_hexes = [hx for hx, _ in freq.most_common(12)]
+    swatches = [(hx, hex_to_rgb(hx), freq[hx]) for hx in ranked_hexes]
+
+    bg_candidates = [(hx, rgb, c) for hx, rgb, c in swatches if color_luminance(rgb) <= 0.45]
+    bg_hex = min(bg_candidates, key=lambda item: (color_luminance(item[1]), -item[2]))[0] if bg_candidates else DEFAULT_BG_HEX
+
+    def _accent_score(item: tuple[str, tuple[int, int, int], int]) -> float:
+        _, rgb, count = item
+        lum = color_luminance(rgb)
+        sat = color_saturation(rgb)
+        lum_weight = 1.0 - min(1.0, abs(lum - 0.55) / 0.55)
+        freq_weight = min(1.0, count / max(1, swatches[0][2]))
+        return sat * 0.62 + lum_weight * 0.23 + freq_weight * 0.15
+
+    accent_ranked = sorted(swatches, key=_accent_score, reverse=True)
+    primary_hex, primary_rgb, _ = accent_ranked[0]
+    if color_saturation(primary_rgb) < 0.16:
+        primary_hex = DEFAULT_PRIMARY_ACCENT
+        primary_rgb = hex_to_rgb(DEFAULT_PRIMARY_ACCENT)
+
+    secondary_hex = DEFAULT_SECONDARY_ACCENT
+    for cand_hex, cand_rgb, _ in accent_ranked[1:]:
+        dist = sum(abs(a - b) for a, b in zip(cand_rgb, primary_rgb))
+        if cand_hex != primary_hex and cand_hex != bg_hex and dist >= 90 and color_saturation(cand_rgb) >= 0.14:
+            secondary_hex = cand_hex
+            break
+
+    return {
+        "background_hex": bg_hex,
+        "primary_accent_hex": primary_hex,
+        "secondary_accent_hex": secondary_hex,
+        "all_hexes": ranked_hexes[:6],
+    }
+
+
+def _to_reference_summary(bp: dict[str, Any], thumbnail_path: str | None = None) -> dict[str, Any]:
+    return {
+        "filename": bp.get("source_filename"),
+        "duration_sec": bp.get("duration_sec", 0.0),
+        "bpm": bp.get("bpm", DEFAULT_BPM),
+        "beat_count": len(bp.get("beat_times") or []),
+        "avg_shot_duration_sec": bp.get("avg_shot_duration_sec", DEFAULT_AVG_SHOT_SEC),
+        "scene_cut_count": len(bp.get("scene_cuts") or []),
+        "palette": bp.get("palette", {}),
+        "thumbnail_path": thumbnail_path,
+        "used_fallback": bool(bp.get("used_fallback", False)),
+        "notes": list(bp.get("notes") or []),
+    }
+
+
+def analyze_multiple_references(
+    ref_paths: Sequence[str | Path],
+    mode: str = "blend",
+    *,
+    target_duration: float = 15.0,
+    resolution: tuple[int, int] = (1080, 1920),
+    scene_threshold: float = 0.35,
+    thumbnail_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Analyze 0, 1, or many reference reels and synthesize a unified Style Blueprint.
+
+    Args:
+        ref_paths: Sequence of reference video (or audio) paths.
+        mode:
+            - "blend": Median BPM across all references, mean shot duration, merged palette.
+            - "primary_pacing": Palette, BPM & beats from Reference #1; avg shot duration from all.
+    """
+    valid_paths = [Path(p).resolve() for p in (ref_paths or []) if p and Path(p).is_file()]
+    norm_mode = "primary_pacing" if str(mode).lower().strip().startswith("primary") else "blend"
+
+    if not valid_paths:
+        bp = default_style_blueprint(target_duration=target_duration, resolution=resolution)
+        bp["blend_mode"] = norm_mode
+        bp["references_used"] = []
+        return bp
+
+    thumb_root = Path(thumbnail_dir) if thumbnail_dir else None
+    per_ref_bps: list[dict[str, Any]] = []
+    ref_summaries: list[dict[str, Any]] = []
+
+    for rp in valid_paths:
+        single_bp = analyze_reference(
+            rp,
+            target_duration=target_duration,
+            resolution=resolution,
+            scene_threshold=scene_threshold,
+        )
+        thumb_path: str | None = None
+        if thumb_root is not None and rp.suffix.lower() in {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v"}:
+            thumb_path = _extract_reference_thumbnail(rp, thumb_root, float(single_bp.get("duration_sec") or 1.0))
+        per_ref_bps.append(single_bp)
+        ref_summaries.append(_to_reference_summary(single_bp, thumbnail_path=thumb_path))
+
+    # Single reference path
+    if len(per_ref_bps) == 1:
+        single = dict(per_ref_bps[0])
+        single["blend_mode"] = norm_mode
+        single["references_used"] = ref_summaries
+        return single
+
+    # Multi-reference synthesis
+    bpms = [float(b.get("bpm") or DEFAULT_BPM) for b in per_ref_bps]
+    shot_durs = [float(b.get("avg_shot_duration_sec") or DEFAULT_AVG_SHOT_SEC) for b in per_ref_bps]
+    max_dur = max(float(b.get("duration_sec") or target_duration) for b in per_ref_bps)
+    avg_shot = round(float(sum(shot_durs) / len(shot_durs)), 3)
+
+    primary = per_ref_bps[0]
+    notes: list[str] = []
+
+    if norm_mode == "primary_pacing":
+        unified_bpm = round(float(primary.get("bpm") or DEFAULT_BPM), 2)
+        unified_beats = list(primary.get("beat_times") or _synthetic_beats(unified_bpm, max(max_dur, target_duration)))
+        unified_palette = dict(primary.get("palette") or {})
+        notes.append(
+            f"Primary Style from {primary.get('source_filename')} (BPM {unified_bpm:.1f}, palette) "
+            f"+ pacing averaged across {len(per_ref_bps)} references ({avg_shot:.2f}s/shot)."
+        )
+    else:
+        unified_bpm = round(float(statistics.median(bpms)), 2)
+        unified_beats = _synthetic_beats(unified_bpm, max(max_dur, target_duration))
+        unified_palette = _merge_palettes([b.get("palette") or {} for b in per_ref_bps])
+        notes.append(
+            f"Blended {len(per_ref_bps)} references: median BPM {unified_bpm:.1f} "
+            f"(from {', '.join(f'{x:.1f}' for x in bpms)}), avg shot {avg_shot:.2f}s, merged palette."
+        )
+
+    for b in per_ref_bps:
+        for n in (b.get("notes") or []):
+            notes.append(f"[{b.get('source_filename')}] {n}")
+
+    return {
+        "source_filename": f"{len(per_ref_bps)} references ({', '.join(b.get('source_filename') or 'ref' for b in per_ref_bps[:3])})",
+        "duration_sec": round(max_dur, 3),
+        "bpm": unified_bpm,
+        "beat_times": unified_beats,
+        "scene_cuts": list(primary.get("scene_cuts") or []),
+        "avg_shot_duration_sec": avg_shot,
+        "palette": unified_palette,
+        "safe_zone": safe_zone_for_resolution(resolution[0], resolution[1]),
+        "blend_mode": norm_mode,
+        "references_used": ref_summaries,
         "used_fallback": False,
         "notes": notes,
     }

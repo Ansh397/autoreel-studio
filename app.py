@@ -48,7 +48,7 @@ from core.composer import RenderConfig, compose_from_edit_plan
 from core.probe import probe_asset
 from core.qa_report import run_qa_report
 from core.reference_analyzer import (
-    analyze_reference,
+    analyze_multiple_references,
     blueprint_to_json,
     default_style_blueprint,
 )
@@ -468,10 +468,11 @@ with tab1:
             type=["mp3", "wav", "m4a", "aac", "ogg", "flac"],
             key="u_voice",
         )
-        ref_upload = st.file_uploader(
-            "Reference Reel (optional BPM, palette & cadence source)",
+        ref_uploads = st.file_uploader(
+            "Reference Reels (optional — upload 1 or more MP4/MOV/MKV to synthesize style)",
             type=["mp4", "mov", "mkv", "m4v", "webm"],
-            key="u_ref",
+            accept_multiple_files=True,
+            key="u_refs",
         )
         logo_upload = st.file_uploader(
             "Brand Logo / Watermark (optional PNG)",
@@ -483,9 +484,39 @@ with tab1:
     photo_paths = _persist_uploaded_list(photo_uploads, "photos")
     music_path = _persist_uploaded_file(music_upload, "music") if music_upload else None
     voice_path = _persist_uploaded_file(voice_upload, "voice") if voice_upload else None
-    ref_path = _persist_uploaded_file(ref_upload, "ref") if ref_upload else None
+    ref_paths = _persist_uploaded_list(ref_uploads, "refs")
     logo_path = _persist_uploaded_file(logo_upload, "logo") if logo_upload else None
     media_map = _build_media_map(video_paths, photo_paths, music_path, voice_path, logo_path)
+
+    REF_MODE_OPTIONS = {
+        "blend": "Blend / Average All References",
+        "primary_pacing": "Primary Style = Reference #1 + Pacing from All",
+    }
+    ref_blend_mode = "blend"
+    if ref_paths:
+        rc1, rc2 = st.columns([1.8, 1.0])
+        with rc1:
+            ref_blend_mode = st.selectbox(
+                "Reference Style Blend Mode",
+                options=list(REF_MODE_OPTIONS.keys()),
+                format_func=lambda k: REF_MODE_OPTIONS[k],
+                key="opt_ref_blend_mode",
+            )
+        with rc2:
+            st.write("")
+            if st.button("🎨 Analyze Reference Reels", width="stretch", type="primary"):
+                with st.spinner(f"Analyzing {len(ref_paths)} reference reel(s)…"):
+                    st.session_state["blueprint"] = analyze_multiple_references(
+                        ref_paths,
+                        mode=ref_blend_mode,
+                        target_duration=float(st.session_state.get("opt_duration", 30)),
+                        resolution=RESOLUTION_PRESETS.get(
+                            st.session_state.get("opt_res_label", list(RESOLUTION_PRESETS.keys())[1]),
+                            (1080, 1920),
+                        ),
+                        thumbnail_dir=session_dir / "triage" / "ref_thumbs",
+                    )
+                st.success(f"Synthesized unified Style Blueprint from {len(ref_paths)} reference reel(s).")
 
     downscale_high_res = st.checkbox(
         "Auto-downscale clips above 1080p before compositing (recommended for Streamlit Cloud RAM)",
@@ -497,8 +528,8 @@ with tab1:
     current_res = RESOLUTION_PRESETS.get(current_res_label, (1080, 1920))
 
     st.divider()
-    if not (video_paths or photo_paths or music_path or voice_path or ref_path):
-        st.caption("Upload videos, photos, audio, or a reference reel above to preview keyframe strips, rotation/blur flags, and assign clip roles.")
+    if not (video_paths or photo_paths or music_path or voice_path or ref_paths):
+        st.caption("Upload videos, photos, audio, or reference reels above to preview keyframe strips, rotation/blur flags, and assign clip roles.")
     else:
         triage_dir = session_dir / "triage"
         if video_paths:
@@ -551,13 +582,49 @@ with tab1:
                     else:
                         st.caption(pp.name)
 
-        audio_items = [p for p in [music_path, voice_path, ref_path] if p is not None]
+        if ref_paths:
+            st.markdown(f"#### Reference Reels ({len(ref_paths)})")
+            analyzed_refs = {
+                str(r.get("filename")): r
+                for r in (st.session_state["blueprint"].get("references_used") or [])
+                if r.get("filename")
+            }
+            for r_idx, rp in enumerate(ref_paths, start=1):
+                rm = probe_asset(rp, target_resolution=current_res, compute_blur=False)
+                rinfo = analyzed_refs.get(rp.name)
+                rkf = (rinfo or {}).get("thumbnail_path")
+                if not (rkf and Path(rkf).is_file()):
+                    kfs_r = extract_video_keyframes(rp, triage_dir / "ref_thumbs", duration=float(rm.get("duration") or 1.0), count=1, width=240)
+                    rkf = kfs_r[0] if kfs_r else None
+                with st.container(border=True):
+                    tc_img, tc_meta = st.columns([0.65, 2.35])
+                    with tc_img:
+                        if rkf and Path(rkf).is_file():
+                            st.image(rkf, width="stretch")
+                    with tc_meta:
+                        role_tag = " · Primary #1" if r_idx == 1 and ref_blend_mode == "primary_pacing" else ""
+                        st.markdown(f"**Ref #{r_idx}: {rp.name}{role_tag}** · `{rm['duration']:.2f}s` · `{rm['display_width']}×{rm['display_height']}`")
+                        if rinfo:
+                            rpal = rinfo.get("palette") or {}
+                            st.caption(f"BPM: **{float(rinfo.get('bpm') or 92.0):.1f}** · Avg Shot: **{float(rinfo.get('avg_shot_duration_sec') or 2.5):.2f}s** · Cuts: **{rinfo.get('scene_cut_count', 0)}**")
+                            st.markdown(
+                                "".join([
+                                    f'<span class="ar-swatch"><span class="ar-swatch-dot" style="background:{rpal.get("background_hex", DEFAULT_BG_HEX)};"></span>BG {rpal.get("background_hex", DEFAULT_BG_HEX)}</span>',
+                                    f'<span class="ar-swatch"><span class="ar-swatch-dot" style="background:{rpal.get("primary_accent_hex", DEFAULT_PRIMARY_ACCENT)};"></span>Primary {rpal.get("primary_accent_hex", DEFAULT_PRIMARY_ACCENT)}</span>',
+                                    f'<span class="ar-swatch"><span class="ar-swatch-dot" style="background:{rpal.get("secondary_accent_hex", "#38BDF8")};"></span>Secondary {rpal.get("secondary_accent_hex", "#38BDF8")}</span>',
+                                ]),
+                                unsafe_allow_html=True,
+                            )
+                        else:
+                            st.caption("Click **Analyze Reference Reels** above (or **Analyze & Generate Edit Plan** in Tab 2) to extract BPM, cut cadence & color palette.")
+
+        audio_items = [p for p in [music_path, voice_path] if p is not None]
         if audio_items:
-            st.markdown("#### Audio & Reference Files")
+            st.markdown("#### Audio Tracks")
             arows = []
             for ap in audio_items:
                 am = probe_asset(ap, target_resolution=current_res, compute_blur=False)
-                label = "Music Bed" if ap == music_path else ("Voiceover" if ap == voice_path else "Reference Reel")
+                label = "Music Bed" if ap == music_path else "Voiceover"
                 arows.append({
                     "Role": label,
                     "File": ap.name,
@@ -653,11 +720,17 @@ with tab2:
             ]),
             unsafe_allow_html=True,
         )
-        if st.button("🔄 Refresh Reference Analysis Only", disabled=(ref_path is None and music_path is None), width="stretch"):
-            src = ref_path or music_path
-            with st.spinner(f"Analyzing {src.name}…"):
-                st.session_state["blueprint"] = analyze_reference(src, target_duration=float(target_duration_plan), resolution=current_res)
-            st.success("Reference style blueprint updated.")
+        if st.button("🔄 Refresh Reference Analysis Only", disabled=(not ref_paths and music_path is None), width="stretch"):
+            srcs = ref_paths if ref_paths else ([music_path] if music_path else [])
+            with st.spinner(f"Analyzing {len(srcs)} reference source(s)…"):
+                st.session_state["blueprint"] = analyze_multiple_references(
+                    srcs,
+                    mode=ref_blend_mode,
+                    target_duration=float(target_duration_plan),
+                    resolution=current_res,
+                    thumbnail_dir=session_dir / "triage" / "ref_thumbs",
+                )
+            st.success("Unified reference style blueprint updated.")
         st.download_button(
             "⬇ Download Style Blueprint JSON",
             data=blueprint_to_json(st.session_state["blueprint"]),
@@ -670,11 +743,20 @@ with tab2:
     if st.button("🧠 Analyze & Generate Edit Plan", type="primary", disabled=not can_plan, width="stretch"):
         pbar = st.progress(0.0, text="Inspecting uploaded media…")
         try:
-            ref_src = ref_path or music_path
-            if ref_src is not None:
-                pbar.progress(0.05, text=f"Dissecting reference style from {ref_src.name}…")
-                st.session_state["blueprint"] = analyze_reference(
-                    ref_src,
+            ref_srcs = ref_paths if ref_paths else ([music_path] if music_path else [])
+            if ref_srcs:
+                pbar.progress(0.05, text=f"Dissecting style from {len(ref_srcs)} reference source(s)…")
+                st.session_state["blueprint"] = analyze_multiple_references(
+                    ref_srcs,
+                    mode=ref_blend_mode,
+                    target_duration=float(target_duration_plan),
+                    resolution=current_res,
+                    thumbnail_dir=session_dir / "triage" / "ref_thumbs",
+                )
+            else:
+                st.session_state["blueprint"] = analyze_multiple_references(
+                    [],
+                    mode=ref_blend_mode,
                     target_duration=float(target_duration_plan),
                     resolution=current_res,
                 )
@@ -892,6 +974,7 @@ with tab3:
                 },
                 "timeline_segments": _df_to_segments(edited_seg_df),
                 "captions": _df_to_captions(edited_cap_df),
+                "references_used": list(plan.get("references_used") or st.session_state["blueprint"].get("references_used") or []),
             }
             durations_map = {
                 name: float(probe_asset(p, compute_blur=False).get("duration") or 0.0)
